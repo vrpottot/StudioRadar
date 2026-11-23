@@ -18,6 +18,8 @@ import { SIGNALS_CATALOG } from '../data/signalsData';
 
 export default function PipelineBuilderModal({ isOpen, onClose, onSavePipeline }) {
   const [currentStep, setCurrentStep] = useState(1);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Шаг 1: Основные настройки
   const [name, setName] = useState('');
@@ -80,7 +82,10 @@ export default function PipelineBuilderModal({ isOpen, onClose, onSavePipeline }
     }
   };
 
-  const handleFinish = () => {
+  const handleFinish = async () => {
+    if (isSaving) return;
+    setIsSaving(true);
+    setSaveError('');
     const newPipeline = {
       id: `pipe_${Date.now()}`,
       name: name.trim() || 'Новый поисковый пайплайн',
@@ -98,8 +103,17 @@ export default function PipelineBuilderModal({ isOpen, onClose, onSavePipeline }
       lastRunAt: "Только что создан"
     };
 
-    onSavePipeline(newPipeline);
-    onClose();
+    try {
+      if (await onSavePipeline(newPipeline) !== true) {
+        setSaveError('Не удалось сохранить пайплайн. Настройки сохранены в форме — попробуйте ещё раз.');
+        return;
+      }
+      onClose();
+    } catch {
+      setSaveError('Не удалось сохранить пайплайн. Настройки сохранены в форме — попробуйте ещё раз.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const steps = [
@@ -141,6 +155,7 @@ export default function PipelineBuilderModal({ isOpen, onClose, onSavePipeline }
 
           <button 
             onClick={onClose}
+            disabled={isSaving}
             style={{ background: 'var(--color-surface-beige-3)', border: 'none', width: '32px', height: '32px', borderRadius: '6px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
           >
             <X size={18} color="var(--color-text-headline)" />
@@ -525,10 +540,12 @@ export default function PipelineBuilderModal({ isOpen, onClose, onSavePipeline }
         </div>
 
         {/* Modal Footer: Navigation Buttons */}
+        {saveError && <p role="alert" style={{ padding: '12px 24px', color: '#b42318' }}>{saveError}</p>}
         <div style={{ padding: '16px 24px', borderTop: '1px solid var(--border-subtle)', background: 'var(--color-surface-white)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           {currentStep > 1 ? (
             <button
               onClick={() => setCurrentStep(currentStep - 1)}
+              disabled={isSaving}
               className="btn btn-outline"
               style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
             >
@@ -549,11 +566,12 @@ export default function PipelineBuilderModal({ isOpen, onClose, onSavePipeline }
           ) : (
             <button
               onClick={handleFinish}
+              disabled={isSaving}
               className="btn btn-primary"
               style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--color-accent-purple)' }}
             >
               <Sparkles size={16} />
-              <span>Запустить мониторинг</span>
+              <span>{isSaving ? 'Сохранение…' : 'Запустить мониторинг'}</span>
             </button>
           )}
         </div>

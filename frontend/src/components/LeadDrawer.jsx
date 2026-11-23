@@ -26,12 +26,14 @@ export default function LeadDrawer({ lead, onClose, onStatusChange, onSaveNote }
   const [copied, setCopied] = useState(false);
   const [note, setNote] = useState(lead?.notes || '');
   const [savedNote, setSavedNote] = useState(false);
+  const [isSavingNote, setIsSavingNote] = useState(false);
+  const [noteError, setNoteError] = useState('');
 
   if (!lead) return null;
 
   const grade = lead.grade || getLeadGrade(lead.score || 70) || 'B';
-  const contactName = lead.contactName || lead.contact_name || 'Отдел маркетинга / Основатель';
-  const role = lead.role || 'ЛПР проекта / CEO';
+  const contactName = lead.contactName || lead.contact_name || 'Контактное лицо не указано';
+  const role = lead.role || 'Должность не указана';
   const requestText = lead.requestText || lead.request_text || lead.company;
   const suggestedSolution = lead.suggestedSolution || lead.suggested_solution || 'Подготовка коммерческого предложения и релевантного портфолио под задачу проекта.';
   const date = lead.date || (lead.created_at ? lead.created_at.replace('T', ' ').slice(0, 16) : 'Сегодня');
@@ -43,11 +45,22 @@ export default function LeadDrawer({ lead, onClose, onStatusChange, onSaveNote }
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleSaveNote = () => {
-    if (onSaveNote) {
-      onSaveNote(lead.id, note);
+  const handleSaveNote = async () => {
+    if (!onSaveNote || isSavingNote) return;
+    setIsSavingNote(true);
+    setSavedNote(false);
+    setNoteError('');
+    try {
+      if (await onSaveNote(lead.id, note) !== true) {
+        setNoteError('Заметка не сохранена. Текст оставлен в поле — попробуйте ещё раз.');
+        return;
+      }
       setSavedNote(true);
       setTimeout(() => setSavedNote(false), 2000);
+    } catch {
+      setNoteError('Заметка не сохранена. Текст оставлен в поле — попробуйте ещё раз.');
+    } finally {
+      setIsSavingNote(false);
     }
   };
 
@@ -88,6 +101,10 @@ export default function LeadDrawer({ lead, onClose, onStatusChange, onSaveNote }
         }}
       >
         
+        {(lead.needsReview || lead.budgetStatus === 'unpriced' || lead.budget_status === 'unpriced') && <div role="note" style={{ padding: '14px 24px', background: '#fffaeb', color: '#92400e' }}>
+          <strong>Кандидат для ручной проверки</strong>
+          <ul>{(lead.reviewFlags?.length ? lead.reviewFlags : ['budget']).map(flag => <li key={flag}>{{ budget: 'Сумма бюджета не указана; бюджет от 500 000 ₽ не подтверждён.', company: 'Название компании заказчика не подтверждено.', country: 'География заказчика не подтверждена.', direct_client: 'Прямой заказчик требует проверки.' }[flag] || 'Данные требуют уточнения.'}</li>)}</ul>
+        </div>}
         {/* Drawer Header */}
         <div style={{
           padding: '20px 24px',
@@ -415,7 +432,8 @@ export default function LeadDrawer({ lead, onClose, onStatusChange, onSaveNote }
               rows={3}
               placeholder="Результат созвона, договоренности, дата повторного контакта..."
               value={note}
-              onChange={(e) => setNote(e.target.value)}
+              disabled={isSavingNote}
+              onChange={(e) => { setNote(e.target.value); setSavedNote(false); }}
               style={{
                 width: '100%',
                 padding: '10px 12px',
@@ -429,9 +447,10 @@ export default function LeadDrawer({ lead, onClose, onStatusChange, onSaveNote }
                 color: 'var(--color-text-black)'
               }}
             />
+            {noteError && <p role="alert" style={{ marginTop: 8, color: '#b42318' }}>{noteError}</p>}
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '8px' }}>
-              <button onClick={handleSaveNote} className="btn btn-outline" style={{ fontSize: '12px', padding: '6px 12px', borderRadius: '4px' }}>
-                {savedNote ? 'Сохранено!' : 'Сохранить заметку'}
+              <button onClick={handleSaveNote} disabled={isSavingNote} className="btn btn-outline" style={{ fontSize: '12px', padding: '6px 12px', borderRadius: '4px' }}>
+                {isSavingNote ? 'Сохранение…' : savedNote ? 'Сохранено!' : 'Сохранить заметку'}
               </button>
             </div>
           </div>

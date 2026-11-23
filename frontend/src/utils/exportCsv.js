@@ -1,3 +1,4 @@
+import { getLeadGrade } from '../data/leadsData';
 /**
  * Экспорт списка лидов в формат CSV с поддержкой UTF-8 BOM для корректного открытия в Excel
  */
@@ -14,6 +15,8 @@ export function exportLeadsToCsv(leads, filename = 'studioradar_leads.csv') {
     'Услуга',
     'Грейд',
     'Match Score (%)',
+    'Бюджет',
+    'Непроверенные данные',
     'Телефон',
     'Контактное лицо',
     'Источник',
@@ -24,22 +27,17 @@ export function exportLeadsToCsv(leads, filename = 'studioradar_leads.csv') {
     'Дата'
   ];
 
+  const cell = value => {
+    let text = String(value ?? '');
+    if (/^[\s]*[=+\-@\t\r\n]/.test(text)) text = "'" + text;
+    return '"' + text.replace(/"/g, '""') + '"';
+  };
   const rows = leads.map(l => [
-    l.id || '',
-    `"${(l.company || '').replace(/"/g, '""')}"`,
-    `"${(l.industry || '').replace(/"/g, '""')}"`,
-    `"${(l.service || '').replace(/"/g, '""')}"`,
-    l.grade || (l.score >= 90 ? 'A+' : l.score >= 75 ? 'A' : l.score >= 60 ? 'B' : l.score >= 45 ? 'C' : 'D'),
-    l.score || '',
-    `"${(l.phone || '').replace(/"/g, '""')}"`,
-    `"${(l.contactName || '').replace(/"/g, '""')}"`,
-    `"${(l.source || '').replace(/"/g, '""')}"`,
-    `"${(l.status || '').replace(/"/g, '""')}"`,
-    `"${(l.requestText || '').replace(/"/g, '""').replace(/\n/g, ' ')}"`,
-    `"${(l.suggestedSolution || '').replace(/"/g, '""').replace(/\n/g, ' ')}"`,
-    `"${(l.url || '').replace(/"/g, '""')}"`,
-    `"${(l.date || '').replace(/"/g, '""')}"`
-  ]);
+    l.id, l.company, l.industry, l.service,
+    l.grade || getLeadGrade(l.score), l.score ?? '', l.budgetStatus === 'unpriced' ? 'Бюджет нужно уточнить' : l.budget, (l.reviewFlags || []).map(flag => ({budget:'Бюджет',company:'Заказчик',country:'География',direct_client:'Прямой заказчик'}[flag]||flag)).join(', '), l.phone,
+    l.contactName, l.source, l.status, l.requestText,
+    l.suggestedSolution, l.url, l.date
+  ].map(cell));
 
   const csvContent = '\uFEFF' + [
     headers.join(';'),
@@ -55,4 +53,5 @@ export function exportLeadsToCsv(leads, filename = 'studioradar_leads.csv') {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }

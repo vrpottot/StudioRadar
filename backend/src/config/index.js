@@ -11,6 +11,7 @@ dotenv.config({ path: path.resolve(__dirname, '../../../.env') });
 dotenv.config();
 
 export const PORT = process.env.PORT || 8001;
-export const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3000').split(',').map(s => s.trim());
+export const CORS_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000').split(',').map(s => s.trim());
+export const HOST = process.env.HOST || '127.0.0.1';
 
 // Runtime data lives in PostgreSQL, configured by DATABASE_URL in backend/.env.

@@ -9,5 +9,5 @@ export const DEFAULT_SETTINGS = {
 export function cleanSettings(settings = {}) {
   const allowed = new Set([...Object.keys(DEFAULT_SETTINGS), 'updated_at']);
   return Object.fromEntries(Object.entries(settings).filter(([key]) => allowed.has(key)).map(([key, value]) =>
-    [key, key === 'ai_provider' ? 'gemini' : value]));
+    [key, key === 'ai_provider' ? (['gemini', 'groq'].includes(value) ? value : 'gemini') : value]));
 }

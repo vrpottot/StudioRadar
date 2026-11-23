@@ -38,10 +38,10 @@ export function telegramFeedUrl(value) {
 
 export function buyerIntentScore(candidate) {
   const text = `${candidate.title || ''} ${candidate.snippet || ''}`.toLowerCase();
-  const buyer = /(?:ищем|ищу|посоветуйте|порекомендуйте|нуж(?:ен|на|ны)|ищет|требуется|в поиске|looking for|looking to (?:collaborate|partner|work)|seeking|need(?:ed)?|recommend|calling)[\s\S]{0,110}(?:студи[юяи]|подрядчик|команд[ауы]|продакш[её]?н|production (?:partner|house|team|company)|agenc(?:y|ies)|studio)/i.test(text);
+  const buyer = /(?:ищем|ищу|посоветуйте|порекомендуйте|нуж(?:ен|на|ны)|ищет|требуется|в поиске|looking for|looking to (?:collaborate|partner|work)|seeking|need(?:ed)?|recommend|calling)[\s\S]{0,110}(?:студи[юяи]|подрядчик|команд[ауы]|продакш[её]?н|production (?:partner|house|team|company)|agenc(?:y|ies)|studio|дизайнер|аниматор|художник|специалист|animator|designer|artist|generalist)/i.test(text);
   const service = /\b3d\b|\b2d\b|cgi|моуш|анимац|мульт|webgl|ai.video|ии.ролик|motion|animation/i.test(text);
   const seller = /ищу работу|предлагаю услуги|looking for clients|open to work|market report|market size/i.test(text);
-  const staff = /трудовой договор|полная занятость|за месяц на руки|в штат|full.time employee/i.test(text);
+  const staff = /трудовой договор|полная занятость|за месяц на руки|в штат|зарплат|оклад|salary|в месяц|full.time employee/i.test(text);
   return (buyer ? 100 : 0) + (service ? 10 : 0) - (seller ? 80 : 0) - (staff ? 60 : 0);
 }
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractRubBudget, sourcePlatform, isExcludedUrl, isBannedLead, canonicalUrl } from './policy.js';
+import { extractRubBudget, sourcePlatform, isExcludedUrl, isBannedLead, canonicalUrl, isTargetCountry, isReviewLead } from './policy.js';
 import { classifyLeadWithLlm, QUALIFICATION_RESPONSE_SCHEMA } from './classify.js';
 import { huntOrders } from './index.js';
 import { buildSearchJobs, TARGET_INDUSTRIES, TARGET_SERVICES, PLATFORM_REGISTRY } from './sources.js';
@@ -21,6 +21,33 @@ const page = (result, url = 'https://t.me/testorders/123') => ({
 });
 const qualify = (result, input = page(result)) => classifyLeadWithLlm(input, { now, llm: async () => result });
 
+test('CIS aliases are accepted, unrelated and missing countries are rejected', () => {
+  for (const country of ['Россия', 'РФ', 'Kazakhstan', 'Белоруссия', 'Кыргызстан', 'Armenia', 'Moldova']) assert.equal(isTargetCountry(country), true);
+  for (const country of [null, '', 'India', 'United States', 'Russia or India']) assert.equal(isTargetCountry(country), false);
+});
+
+for (const url of ['https://t.me/orders/123', 'https://hh.ru/vacancy/123']) {
+  for (const amount of [499999, 500000, 750000]) {
+    test(`${url}: project budget ${amount} respects the 500000 threshold`, async () => {
+      const result = makeResult(`Бюджет проекта: ${amount} RUB`);
+      const evaluated = await qualify(result, page(result, url));
+      assert.equal(evaluated.isOrder, amount >= 500000);
+      assert.equal(isBannedLead({ ...result, url }), amount < 500000);
+    });
+  }
+  test(`${url}: high monthly salary never qualifies as a project budget`, async () => {
+    const result = makeResult('Бюджет проекта: 900000 RUB в месяц');
+    assert.equal((await qualify(result, page(result, url))).isOrder, false);
+  });
+}
+
+test('a budget mentioned only in author context cannot qualify an HH project', async () => {
+  const result = makeResult('Бюджет проекта: 900000 RUB');
+  const input = page(result, 'https://hh.ru/vacancy/123');
+  input.requestText = [result.country_evidence, result.industry_evidence, result.date_evidence, result.request_evidence].join('\n');
+  assert.equal((await qualify(result, input)).isOrder, false);
+});
+
 for (const [text, expected] of [
   ['Бюджет 900000 рублей', 900000], ['Бюджет: 900 000 ₽', 900000],
   ['бюджет от 900 тыс. руб.', 900000], ['бюджет 0,9 млн RUB', 900000],
@@ -40,7 +67,7 @@ test('HH/TG allowed; marketplaces excluded by actual hostname, not text mentions
   assert.equal(sourcePlatform('https://hh.ru.evil.org/vacancy/1'), null);
   assert.equal(isExcludedUrl('https://kwork.ru/project/1'), true);
   assert.equal(isExcludedUrl('https://sub.workspace.ru/foo'), true);
-  assert.equal(isBannedLead({url:'https://hh.ru/vacancy/1',request_text:'Связь через Telegram'}), false);
+  assert.equal(isBannedLead({url:'https://hh.ru/vacancy/1',country:'Россия',budget_evidence:'Бюджет проекта: 500 000 ₽',request_text:'Связь через Telegram'}), false);
 });
 test('each run searches all industries on each requested platform', () => {
   const jobs = buildSearchJobs({query:'custom_query', now});
@@ -50,7 +77,7 @@ test('each run searches all industries on each requested platform', () => {
   }
   assert.ok(jobs.every(j => j.query.includes('custom_query')));
   assert.ok(jobs.every(j => j.tavilyQuery.includes('custom_query')));
-  assert.ok(jobs.every(j => j.query.includes('по всему миру')));
+  assert.ok(jobs.every(j => /СНГ|CIS/.test(j.query)));
   assert.ok(jobs.every(j => j.query !== j.tavilyQuery));
   assert.ok(jobs.filter(j => j.platform === 'telegram').every(j => !j.query.includes('900000')));
   assert.ok(jobs.every(j => !j.tavilyQuery.includes(' CIS')));
@@ -64,9 +91,15 @@ test('search rounds change both service coverage and buyer phrases',()=>{
   assert.ok(first.some((job,index)=>job.tavilyQuery!==second[index].tavilyQuery));
 });
 
+test('literal discovery queries do not require the exact minimum budget to appear in a post', () => {
+  const jobs = buildSearchJobs({ now });
+  for (const job of jobs) assert.ok(!/500|тысяч|500000/.test(job.tavilyQuery), job.tavilyQuery);
+  assert.ok(jobs.filter(job => job.platform === 'linkedin').some(job => /ищем|нужен|посоветуйте/.test(job.tavilyQuery)));
+});
+
 test('an open request from 60 days ago is eligible but one older than 90 days is not',async()=>{
-  const recent={...makeResult(null),published_at:'2026-09-13',date_evidence:'Дата публикации: 2026-09-13'};
-  const stale={...makeResult(null),published_at:'2026-08-01',date_evidence:'Дата публикации: 2026-08-01'};
+  const recent={...makeResult(),published_at:'2026-09-13',date_evidence:'Дата публикации: 2026-09-13'};
+  const stale={...makeResult(),published_at:'2026-08-01',date_evidence:'Дата публикации: 2026-08-01'};
   assert.equal((await qualify(recent,page(recent,'https://hh.ru/vacancy/123'))).isOrder,true);
   assert.equal((await qualify(stale,page(stale,'https://hh.ru/vacancy/123'))).isOrder,false);
 });
@@ -76,7 +109,7 @@ test('Telegram at threshold accepted; budget enforced in storage too', async () 
   assert.equal(result.lead.budget_rub_min, 900000);
   assert.equal(isBannedLead({...result.lead,url:'https://t.me/testorders/123'}), false);
 });
-for (const budget of [null, 'Бюджет: 899 999 ₽', 'Бюджет до 1 млн рублей', 'Бюджет 1000000 KZT', 'Бюджет 1000000 рублей в месяц']) {
+for (const budget of [null, 'Бюджет: 499 999 ₽', 'Бюджет до 1 млн рублей', 'Бюджет 1000000 KZT', 'Бюджет 1000000 рублей в месяц']) {
   test(`Telegram rejects unsupported budget: ${budget}`, async () => assert.equal((await qualify(makeResult(budget))).isOrder, false));
 }
 test('model-invented budget quote cannot pass', async () => {
@@ -86,13 +119,73 @@ test('model-invented budget quote cannot pass', async () => {
 
 test('Telegram without the minimum budget consumes no Gemini requests',async()=>{
   const result=await classifyLeadWithLlm(page(makeResult(null)),{now,llm:async()=>assert.fail('ineligible budget must not consume AI quota')});
-  assert.equal(result.isOrder,false);assert.match(result.reason,/900 000/);
+  assert.equal(result.isOrder,false);assert.match(result.reason,/500 000/);
 });
 
-test('industry needs an exact company quote and rejected reviews stay out of the table',async()=>{
+test('unproven industry becomes unknown without rejecting a proven order',async()=>{
   const result=makeResult(null),input=page(result,'https://linkedin.com/posts/customer_activity-123');
-  assert.equal((await qualify({...result,industry_evidence:'Invented business activity'},input)).isOrder,false);
+  const qualified = await qualify({...result,industry_evidence:'Invented business activity'},input);
+  assert.equal(qualified.isOrder,true);
+  assert.equal(qualified.lead.industry,'Не указана');
+  assert.equal(qualified.lead.industry_evidence,null);
   assert.equal(isBannedLead({url:input.url,qualification_status:'rejected'}),true);
+});
+
+test('a direct restaurant buyer is eligible when service, CIS geography and budget are proven', async () => {
+  const result = { ...makeResult(), industry: 'Рестораны', industry_evidence: 'Компания Тест управляет сетью ресторанов в Алматы.' };
+  const qualified = await qualify(result);
+  assert.equal(qualified.isOrder, true);
+  assert.equal(qualified.lead.industry, 'Рестораны');
+});
+
+test('approved unpriced mode creates a separate review candidate without implying a high budget', async () => {
+  const result = makeResult(null);
+  const qualified = await classifyLeadWithLlm(page(result), { now, allowUnpriced: true, llm: async () => result });
+  assert.equal(qualified.isOrder, true); assert.equal(qualified.lead.budget_status, 'unpriced');
+  assert.equal(qualified.lead.budget_rub_min, null); assert.equal(qualified.lead.budget, 'Бюджет нужно уточнить');
+  assert.equal(isBannedLead({ ...qualified.lead, url: page(result).url }), false);
+  assert.equal(isBannedLead({ ...qualified.lead, url: page(result).url, budget_review_evidence: 'Бюджет проекта: 100000 RUB' }), true);
+});
+
+test('unpriced mode cannot admit known low amounts, ceilings, foreign currency or salaries', async () => {
+  for (const budget of ['Бюджет проекта: 100000 RUB', 'Бюджет до 900000 RUB', 'Project budget: 1000 USD', '$1000 за ролик', 'Бюджет проекта: 900000 RUB в месяц', 'Бюджет проекта: 100000']) {
+    const result = makeResult(budget);
+    const qualified = await classifyLeadWithLlm(page(result), { now, allowUnpriced: true, llm: async () => assert.fail('ineligible amount must not spend AI quota') });
+    assert.equal(qualified.isOrder, false, budget);
+  }
+});
+
+test('an unpriced request still needs an identified CIS company, a current date and project evidence', async () => {
+  for (const change of [{ country: 'India' }, { company: null }, { date_evidence: null }, { request_evidence: null }, { is_project_contract: false }]) {
+    const original = makeResult(null), result = { ...original, ...change };
+    const qualified = await classifyLeadWithLlm(page(original), { now, allowUnpriced: true, llm: async () => result });
+    assert.equal(qualified.isOrder, false);
+  }
+});
+
+test('approved incomplete mode preserves a real request and contact without inventing a company or country', async () => {
+  const result = { ...makeResult(null), company:null,country:null,country_evidence:null,is_direct_client:false,
+    request_evidence:'Ищем 3D аниматора для создания библиотеки анимаций персонажа.' };
+  const input = { title:'Проект анимации',url:'https://t.me/testorders/123',text:`${result.date_evidence}\n${result.request_evidence}\nПишите: @project_owner` };
+  const qualified = await classifyLeadWithLlm(input,{now,allowUnpriced:true,allowIncomplete:true,llm:async()=>result});
+  assert.equal(qualified.isOrder,true);assert.equal(qualified.lead.company,'Автор запроса @project_owner');
+  assert.equal(qualified.lead.country,null);assert.equal(qualified.lead.verified_direct,false);
+  assert.deepEqual(qualified.lead.review_flags,['company','country','direct_client','budget']);
+  assert.equal(isReviewLead(qualified.lead),true);
+  const lead={...qualified.lead,url:input.url};assert.equal(isBannedLead(lead),false);
+  assert.equal(isBannedLead({...lead,telegram:'https://t.me/invented_contact'}),true);
+  assert.equal(isBannedLead({...lead,country:'India'}),true);
+  assert.equal(isBannedLead({...lead,verified_direct:true}),true);
+  assert.equal((await classifyLeadWithLlm({...input,text:input.text.replace('Пишите: @project_owner','')},{now,allowUnpriced:true,allowIncomplete:true,llm:async()=>result})).isOrder,false);
+  assert.equal((await classifyLeadWithLlm({...input,text:input.text.replace('@project_owner','https://not-t.me/project_owner')},{now,allowUnpriced:true,allowIncomplete:true,llm:async()=>result})).isOrder,false);
+});
+
+test('an incomplete candidate with a known high budget remains a review candidate', async () => {
+  const result={...makeResult(),country:null,country_evidence:null};
+  const input=page(result);input.text+='\nПишите @buyer_contact';
+  const qualified=await classifyLeadWithLlm(input,{now,allowUnpriced:true,allowIncomplete:true,llm:async()=>result});
+  assert.equal(qualified.isOrder,true);assert.equal(qualified.lead.budget_status,'confirmed');
+  assert.equal(qualified.lead.qualification_status,'needs_review');assert.equal(isReviewLead(qualified.lead),true);
 });
 
 test('a personal author name cannot substitute for an unknown company',async()=>{
@@ -110,7 +203,7 @@ test('qualification requests a nullable fact schema instead of forcing invented 
   await classifyLeadWithLlm(page(result,'https://linkedin.com/posts/customer_activity-123'),{now,llm:async(prompt,isJson,options)=>{
     assert.equal(isJson,true);assert.equal(options.responseSchema,QUALIFICATION_RESPONSE_SCHEMA);
     assert.ok(options.responseSchema.properties.company.type.includes('null'));
-    assert.ok(options.responseSchema.properties.industry.enum.includes(null));
+    assert.ok(options.responseSchema.properties.industry.type.includes('null'));
     assert.ok(options.responseSchema.required.includes('industry_evidence'));
     assert.match(prompt,/IT\/SaaS\/BPO/);return result;
   }});
@@ -128,7 +221,7 @@ test('missing AI flags and exact missing evidence are visible in diagnostics',as
 });
 
 test('foreign or unreported budgets remain eligible outside Telegram with all other evidence',async()=>{
-  for(const url of ['https://linkedin.com/posts/customer_activity-123','https://facebook.com/customer/posts/123','https://hh.ru/vacancy/123']) {
+  for(const url of ['https://linkedin.com/posts/customer_activity-123','https://facebook.com/customer/posts/123']) {
     const result=makeResult('Project budget: 500 USD');
     assert.equal((await qualify(result,page(result,url))).isOrder,true);
   }
@@ -140,22 +233,23 @@ test('author context cannot replace the actual publication request or date',asyn
   input.requestText='The actual publication contains no project request or date.';
   assert.equal((await qualify(result,input)).isOrder,false);
 });
-test('HH project without budget accepted; staff vacancy rejected', async () => {
-  const result = makeResult(null); const input = page(result,'https://hh.ru/vacancy/123');
+test('HH requires a high project budget and rejects staff vacancies', async () => {
+  const result = makeResult(); const input = page(result,'https://hh.ru/vacancy/123');
   assert.equal((await qualify(result,input)).isOrder,true);
+  assert.equal((await qualify(makeResult(null),page(makeResult(null),'https://hh.ru/vacancy/123'))).isOrder,false);
   assert.equal((await qualify({...result,is_project_contract:false},input)).isOrder,false);
 });
-test('non-target industry/country, closed orders, past campaigns and stale posts rejected', async () => {
-  for (const changes of [{industry:'Рестораны'}, {country:''}, {is_open:false}, {is_order:false}, {published_at:'2025-01-01'}, {is_order:'true'}]) {
+test('missing country, closed orders, past campaigns and stale posts rejected', async () => {
+  for (const changes of [{country:''}, {is_open:false}, {is_order:false}, {published_at:'2025-01-01'}, {is_order:'true'}]) {
     const result = {...makeResult(),...changes};
     assert.equal((await qualify(result)).isOrder,false);
   }
 });
 
-test('foreign customers are eligible with country evidence and the same industry and project rules',async()=>{
+test('customers outside CIS are rejected even with country evidence',async()=>{
   const result={...makeResult(null),country:'Индия',country_evidence:'Компания Тест, Mumbai, India.'};
   const input=page(result,'https://linkedin.com/posts/customer_activity-123');
-  assert.equal((await qualify(result,input)).isOrder,true);
+  assert.equal((await qualify(result,input)).isOrder,false);
   assert.equal((await qualify({...result,country_evidence:'Unverified country evidence'},input)).isOrder,false);
 });
 test('tender and marketplace cannot bypass LLM filter', async () => {

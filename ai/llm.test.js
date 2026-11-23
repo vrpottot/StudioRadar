@@ -1,9 +1,10 @@
 import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { callGemini, callLlm, applyAiSettings, checkLlm } from './llm.js';
+import { callGemini, callLlm, applyAiSettings, checkLlm, requestGemini, safeErrorMessage } from './llm.js';
+import { createServer } from 'node:http';
 import { requestJson } from '../frontend/src/utils/api.js';
 
-const keys=['GEMINI_API_KEY','Google_api','AI_PROVIDER','GEMINI_MODEL'];
+const keys=['GEMINI_API_KEY','Google_api','AI_PROVIDER','GEMINI_MODEL','TAVILY_API_KEY'];
 const original=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
 afterEach(()=>{for(const key of keys){if(original[key]===undefined)delete process.env[key];else process.env[key]=original[key];}});
 const setup=()=>{process.env.GEMINI_API_KEY='synthetic-gemini-secret';process.env.Google_api='legacy-secret';process.env.AI_PROVIDER='gemini';delete process.env.GEMINI_MODEL;};
@@ -86,13 +87,9 @@ test('qualification retains Gemini error and redacts credentials',async()=>{
  });
 });
 
-test('qualification always uses Gemini despite obsolete provider settings',async()=>{
+test('invalid provider settings fail without silently calling another provider',async()=>{
  setup();process.env.AI_PROVIDER='obsolete-provider';
- const result=await callLlm('prompt',true,{request:async url=>{
-  assert.ok(url.startsWith('https://generativelanguage.googleapis.com/'));
-  return response(200,{candidates:[{content:{parts:[{text:JSON.stringify({ok:true})}]}}]});
- }});
- assert.equal(result.ok,true);
+ await assert.rejects(callLlm('prompt',true,{request:async()=>assert.fail('must not call a provider')}),/AI_PROVIDER/);
 });
 
 test('invalid Gemini credentials stop after one request',async()=>{
@@ -112,11 +109,25 @@ test('empty Gemini reply fails qualification',async()=>{
 });
 
 test('connectivity probe identifies Gemini',async()=>{
- setup();const saved=globalThis.fetch;
+ setup();
+ const result=await checkLlm({request:async()=>response(200,{candidates:[{content:{parts:[{text:JSON.stringify({ok:true})}]}}]})});
+ assert.equal(result.ok,true);assert.equal(result.provider,'gemini');
+});
+
+test('Gemini HTTP transport preserves JSON bodies, status and retry headers', async () => {
+ const server=createServer(async(req,res)=>{
+   let body='';for await(const chunk of req)body+=chunk;
+   assert.equal(req.headers['x-goog-api-key'],'test-key');assert.equal(req.method,'POST');
+   assert.equal(JSON.parse(body).prompt,'test');
+   res.writeHead(503,{'content-type':'application/json','retry-after':'7'});
+   res.end(JSON.stringify({error:{message:'busy'}}));
+ });
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  try {
-  globalThis.fetch=async()=>response(200,{candidates:[{content:{parts:[{text:JSON.stringify({ok:true})}]}}]});
-  const result=await checkLlm();assert.equal(result.ok,true);assert.equal(result.provider,'gemini');
- } finally {globalThis.fetch=saved;}
+   const result=await requestGemini(`http://127.0.0.1:${server.address().port}`,{method:'POST',headers:{'x-goog-api-key':'test-key','content-type':'application/json'},body:JSON.stringify({prompt:'test'}),signal:AbortSignal.timeout(3000)});
+   assert.equal(result.ok,false);assert.equal(result.status,503);assert.equal(result.headers.get('retry-after'),'7');
+   assert.deepEqual(await result.json(),{error:{message:'busy'}});
+ } finally {await new Promise(resolve=>server.close(resolve));}
 });
 
 test('temporary overload retries with increasing delays and progress',async()=>{
@@ -230,6 +241,11 @@ test('HTML gateway failure yields HTTP error instead of JSON parsing noise',asyn
 });
 test('stats explain stored records hidden by source policy',async()=>{
  const {statsForLeads}=await import('../backend/src/db/index.js');
- const stats=statsForLeads([{url:'https://sostav.ru/article/old',phone:'test'},{url:'https://hh.ru/vacancy/123',verified_direct:true}]);
+ const stats=statsForLeads([{url:'https://sostav.ru/article/old',phone:'test'},{url:'https://hh.ru/vacancy/123',country:'Россия',budget_evidence:'Бюджет проекта: 500 000 ₽',verified_direct:true}]);
  assert.equal(stats.stored_total,2);assert.equal(stats.total_leads,1);assert.equal(stats.hidden_by_policy,1);
+});
+
+test('blank provider keys do not redact spaces in diagnostics',()=>{
+ setup();process.env.TAVILY_API_KEY=' ';
+ assert.equal(safeErrorMessage('Provider HTTP 429 quota exceeded'),'Provider HTTP 429 quota exceeded');
 });

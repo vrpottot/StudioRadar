@@ -3,6 +3,22 @@ import assert from 'node:assert/strict';
 import { Database, statsForLeads } from '../src/db/index.js';
 import { cleanSettings } from '../src/db/settings.js';
 
+test('discovery truncation preserves whole emoji so Postgres can accept the JSON', async () => {
+  let rows;
+  const db = new Database({ query: async (sql, args) => { rows = JSON.parse(args[1]); return { rows: [] }; } });
+  await db.saveDiscoveredCandidates('run', [{ url: 'https://t.me/orders/123', snippet: 'x'.repeat(15999) + '\u{1F600}tail' }]);
+  assert.equal(rows[0].evidence_text, 'x'.repeat(15999) + '\u{1F600}');
+  assert.equal(Buffer.from(rows[0].evidence_text).toString('utf8'), rows[0].evidence_text);
+});
+
+test('malformed Unicode supplied by a search provider is repaired before JSONB insertion', async () => {
+  let rows;
+  const db = new Database({ query: async (sql, args) => { rows = JSON.parse(args[1]); return { rows: [] }; } });
+  await db.saveDiscoveredCandidates('run', [{ url: 'https://t.me/orders/123', title: 'Title\ud83d', snippet: 'Text\ud83d\u0000' }]);
+  assert.equal(rows[0].title, 'Title\ufffd');
+  assert.equal(rows[0].evidence_text, 'Text\ufffd');
+});
+
 test('writes use parameters and merge only the edited fields in Postgres', async () => {
   const queries = [];
   const db = new Database({ query: async (sql, args) => { queries.push({ sql, args }); return { rows: [{ data: { id: args[0], status: 'closed', notes: 'retained' } }] }; } });
@@ -45,14 +61,25 @@ test('new pipelines do not invent monitoring statistics', async () => {
 });
 
 test('legacy records are counted even when hidden by the source policy', () => {
-  const stats = statsForLeads([{ url: 'https://sostav.ru/article/old' }, { url: 'https://hh.ru/vacancy/123' }]);
+  const stats = statsForLeads([{ url: 'https://sostav.ru/article/old' }, { url: 'https://hh.ru/vacancy/123', country: 'Kazakhstan', budget_evidence: 'Project budget: 500000 RUB' }]);
   assert.equal(stats.stored_total, 2); assert.equal(stats.hidden_by_policy, 1);
+});
+
+test('budget-review candidates stay separate from primary metrics and hidden policy failures', () => {
+  const url = 'https://t.me/orders/123', country = 'Kazakhstan';
+  const stats = statsForLeads([
+    { url, country, budget_evidence: 'Project budget: 700000 RUB' },
+    { url, country, budget_status: 'unpriced', budget_rub_min: null, verified_direct: true, request_evidence: 'Компания ищет студию', budget_review_evidence: 'Компания ищет студию. Бюджет нужно уточнить.' },
+    { url, country }
+  ]);
+  assert.equal(stats.total_leads, 1); assert.equal(stats.budget_review, 1);
+  assert.equal(stats.hidden_by_policy, 1); assert.equal(stats.stored_total, 3);
 });
 
 test('a duplicate insert acknowledged by Postgres is not reported as a new lead', async () => {
   let calls = 0;
   const db = new Database({ query: async (sql) => { calls++; assert.match(sql, /on conflict do nothing/); return { rows: [] }; } });
-  assert.equal(await db.addLead({ id: 'one', url: 'https://hh.ru/vacancy/123' }), null);
+  assert.equal(await db.addLead({ id: 'one', url: 'https://hh.ru/vacancy/123', country: 'Kazakhstan', budget_evidence: 'Project budget: 500000 RUB' }), null);
   assert.equal(calls, 1);
   assert.equal(await db.addLead({ id: 'bad', url: 'https://fl.ru/projects/123' }), null);
   assert.equal(calls, 1);

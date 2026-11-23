@@ -80,6 +80,46 @@ test('pending evidence is saved before qualification, carried forward and never 
   const result=await executeAiHunt({limit:10},f.dependencies);
   assert.equal(calls.length,3);assert.equal(batches.length,3);
   assert.ok(calls.every(x=>x.seedCandidates[0]===pending));
+  assert.deepEqual(calls.map(call=>call.queueOnly),[true,true,false]);
+  assert.ok(calls.every(call=>call.maxSearchJobs===12));
   assert.equal(result.target_reached,false);assert.equal(result.new_leads_found,0);
   assert.equal(result.diagnostics.candidates,1);assert.match(result.message,/Цель пока не достигнута/);
+});
+
+test('unpriced candidates are saved separately and never count toward the ten-lead target', async () => {
+  const f = fixture(async options => {
+    options.onDiagnostics({ checked: 2, candidates: 2, llm_checks: 2 });
+    await options.onLead({ id: 'review', company: 'Review Buyer', url: 'https://t.me/orders/1', budget_status: 'confirmed', review_required:true, qualification_status:'needs_review' });
+    await options.onLead({ id: 'confirmed', company: 'Confirmed Buyer', url: 'https://t.me/orders/2' });
+  });
+  const result = await executeAiHunt({ limit: 2, maxRounds: 1, allowUnpriced: true }, f.dependencies);
+  assert.equal(result.new_leads_found, 1); assert.equal(result.budget_review_found, 1); assert.equal(result.target_reached, false);
+  assert.equal(result.leads[0].company, 'Confirmed Buyer'); assert.equal(result.budget_review_leads[0].company, 'Review Buyer');
+  assert.equal(f.runs[0].added, 2);
+});
+
+test('Telegram rotation resumes from stored progress and advances between discovery passes', async () => {
+  const offsets=[];
+  const f=fixture(async options=>{
+    offsets.push(options.telegramOffset);
+    const next=(options.telegramOffset+8)%20;
+    options.onDiagnostics({checked:0,telegram_catalog_size:20,telegram_rotation_next:next,telegram_feeds_checked:8,
+      telegram_sources:Array.from({length:8},(_,index)=>({url:`https://t.me/s/source${(options.telegramOffset+index)%20}`,status:'ok',posts:1}))});
+  });
+  f.dependencies.database.getTelegramRotationOffset=async()=>8;
+  const result=await executeAiHunt({maxRounds:2},f.dependencies);
+  assert.deepEqual(offsets,[8,16]);
+  assert.equal(result.diagnostics.telegram_rotation_next,4);
+  assert.equal(f.runs[0].diagnostics.job.telegram_rotation_next,4);
+  assert.equal(result.diagnostics.telegram_feeds_checked,16);
+});
+
+test('a qualification failure preserves the cursor of already-read Telegram sources', async () => {
+  const f=fixture(async options=>{
+    options.onDiagnostics({telegram_rotation_next:16,telegram_catalog_size:20,telegram_feeds_checked:8});
+    options.onProgress('Telegram sources read');
+    throw Object.assign(new Error('AI provider temporarily unavailable'),{code:'AI_PROVIDER_ERROR'});
+  });
+  await assert.rejects(executeAiHunt({maxRounds:1},f.dependencies),{code:'AI_PROVIDER_ERROR'});
+  assert.equal(f.runs[0].status,'failed');assert.equal(f.runs[0].diagnostics.telegram_rotation_next,16);
 });

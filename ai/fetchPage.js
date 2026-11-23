@@ -4,6 +4,7 @@
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { sourcePlatform } from './policy.js';
+import { throwIfAborted } from './abort.js';
 
 export function extractLinkedInPost(html) {
   const $ = cheerio.load(html);
@@ -52,7 +53,8 @@ const REQUEST_HEADERS = {
  * @param {number} timeoutMs - Таймаут запроса в миллисекундах
  * @returns {Promise<{title: string, description: string, text: string, html: string, url: string}|null>}
  */
-export async function fetchPageContent(url, timeoutMs = 6000) {
+export async function fetchPageContent(url, timeoutMs = 6000, { signal } = {}) {
+  throwIfAborted(signal);
   if (!url || typeof url !== 'string' || !url.startsWith('http')) {
     return null;
   }
@@ -62,6 +64,7 @@ export async function fetchPageContent(url, timeoutMs = 6000) {
       ? url.replace('/s/', '/') + '?embed=1&mode=tme' : url;
     const response = await axios.get(requestUrl, {
       timeout: timeoutMs,
+      signal,
       headers: REQUEST_HEADERS,
       maxRedirects: 4,
       validateStatus: (status) => status >= 200 && status < 400
@@ -108,6 +111,7 @@ export async function fetchPageContent(url, timeoutMs = 6000) {
       html: html.slice(0, 30000)
     };
   } catch (error) {
+    throwIfAborted(signal);
     // Не спамим консоль при сетевых таймаутах внешних сайтов
     return null;
   }

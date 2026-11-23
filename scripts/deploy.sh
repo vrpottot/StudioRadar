@@ -30,6 +30,8 @@ trap finish EXIT
 
 # Existing server must have its own PostgreSQL DATABASE_URL; never ship secrets.
 STUDIORADAR_ENV_FILE="$app/backend/.env" node "$release/backend/scripts/check-db.js"
+# Reject missing access configuration before taking the existing service offline.
+STUDIORADAR_ENV_FILE="$app/backend/.env" node --input-type=module -e "await import('file://'+process.argv[1]+'/backend/src/config/index.js'); const {createAuth}=await import('file://'+process.argv[1]+'/backend/src/auth.js'); createAuth({token:process.env.APP_ACCESS_TOKEN});" "$release"
 
 systemctl stop studioradar
 service_stopped=1

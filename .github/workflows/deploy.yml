@@ -28,6 +28,7 @@ jobs:
           npm test --prefix ai
           npm test --prefix backend
           npm ci --prefix frontend
+          npm test --prefix frontend
           npm run build --prefix frontend
           bash -n scripts/deploy.sh
 

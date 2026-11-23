@@ -3,9 +3,7 @@ import {
   Radar,
   Compass, 
   BarChart3, 
-  Radio, 
   Layers, 
-  Globe, 
   Settings, 
   HelpCircle,
   SlidersHorizontal,
@@ -24,9 +22,7 @@ export default function Sidebar({
   const navItems = [
     { id: 'leads', label: 'Радар лидов', icon: Compass, count: leadsCount },
     { id: 'overview', label: 'Аналитика', icon: BarChart3 },
-    { id: 'signals', label: 'Сигналы спроса', icon: Radio },
     { id: 'pipelines', label: 'Пайплайны', icon: Layers, count: pipelinesCount },
-    { id: 'sources', label: 'Источники', icon: Globe },
   ];
 
   return (

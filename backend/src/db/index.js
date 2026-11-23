@@ -1,15 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { isBannedLead, canonicalUrl } from '../../../ai/policy.js';
+import { isBannedLead, canonicalUrl, isReviewLead } from '../../../ai/policy.js';
 import { getPool } from './connection.js';
 import { DEFAULT_SETTINGS, cleanSettings } from './settings.js';
 export { isBannedLead } from '../../../ai/policy.js';
 
+// Search providers can return truncated Unicode; JSONB rejects lone surrogates and NUL.
+const jsonForPostgres = value => JSON.stringify(value, (_, item) => typeof item === 'string'
+  ? Buffer.from(item, 'utf8').toString('utf8').replace(/\u0000/g, '') : item);
+
 export function statsForLeads(leads) {
-  const visible = leads.filter(lead => !isBannedLead(lead));
+  const eligible = leads.filter(lead => !isBannedLead(lead));
+  const visible = eligible.filter(lead => !isReviewLead(lead));
   const total = visible.length;
   const withPhone = visible.filter(lead => Boolean(lead.phone)).length;
   return {
-    total_leads: total, stored_total: leads.length, hidden_by_policy: leads.length - total,
+    total_leads: total, budget_review: eligible.length - total, stored_total: leads.length, hidden_by_policy: leads.length - eligible.length,
     with_phone: withPhone,
     unconfirmed_phone: visible.filter(lead => !lead.phone || lead.status === 'contacts_unconfirmed').length,
     with_phone_pct: total ? Math.round(withPhone / total * 100) : 0,
@@ -48,7 +53,7 @@ export class Database {
     const lead = { ...data, id: data.id || `order-${randomUUID()}`, created_at: data.created_at || now, updated_at: now };
     const result = await this.query(`insert into public.leads(id, canonical_url, data, created_at, updated_at)
       values ($1, $2, $3::jsonb, $4, $5) on conflict do nothing returning data`,
-    [lead.id, canonicalUrl(lead.url), JSON.stringify(lead), lead.created_at, lead.updated_at]);
+    [lead.id, canonicalUrl(lead.url), jsonForPostgres(lead), lead.created_at, lead.updated_at]);
     return result.rows[0]?.data || null;
   }
   async patchLead(id, patch) {
@@ -114,7 +119,7 @@ export class Database {
     if (Object.keys(data).some(key => /api_key|secret|token/i.test(key))) {
       throw new Error('API-ключи задаются только в серверном backend/.env и не сохраняются в БД.');
     }
-    const patch = { ...cleanSettings(data), ai_provider: 'gemini', updated_at: new Date().toISOString() };
+    const patch = { ...cleanSettings(data), updated_at: new Date().toISOString() };
     const result = await this.query(`insert into public.app_settings(id, data) values ('global', $1::jsonb)
       on conflict(id) do update set data = app_settings.data || excluded.data, updated_at = now() returning data`, [JSON.stringify(patch)]);
     return { ...DEFAULT_SETTINGS, ...cleanSettings(result.rows[0].data) };
@@ -128,7 +133,7 @@ export class Database {
   async finishSearchRun(id, { status, diagnostics = {}, found = 0, added = 0, error = null }) {
     await this.query(`update public.search_runs set status = $2, diagnostics = $3::jsonb,
       found_count = $4, added_count = $5, error = $6, finished_at = now() where id = $1`,
-    [id, status, JSON.stringify(diagnostics), found, added, error]);
+    [id, status, jsonForPostgres(diagnostics), found, added, error]);
   }
   async saveCandidate(runId, candidate) {
     await this.query(`insert into public.search_candidates(run_id, url, platform, search_provider, title,
@@ -142,20 +147,22 @@ export class Database {
   async saveDiscoveredCandidates(runId, candidates) {
     if (!candidates.length) return;
     const rows = candidates.map(item => ({url:item.url, title:item.title || null,
-      search_provider:item.source || null, evidence_text:(item.snippet || '').slice(0,16000),
-      evaluation:{status:'pending',publishedDate:item.publishedDate || null}}));
+      search_provider:item.source || null, evidence_text:Array.from(item.snippet || '').slice(0,16000).join(''),
+      evaluation:{status:'pending',completeText:item.complete_text === true,publishedDate:item.publishedDate || null}}));
     await this.query(`insert into public.search_candidates(run_id,url,title,search_provider,evidence_text,accepted,rejection_reason,evaluation)
       select $1,x.url,x.title,x.search_provider,x.evidence_text,false,'pending',x.evaluation
       from jsonb_to_recordset($2::jsonb) as x(url text,title text,search_provider text,evidence_text text,evaluation jsonb)
-      on conflict(run_id,url) do nothing`, [runId,JSON.stringify(rows)]);
+      on conflict(run_id,url) do nothing`, [runId,jsonForPostgres(rows)]);
   }
 
-  async getPendingCandidates(limit = 300) {
-    const result = await this.query(`select url,title,evidence_text as snippet,search_provider as source,evaluation->>'publishedDate' as "publishedDate"
-      from (select distinct on (url) url,title,evidence_text,search_provider,accepted,rejection_reason,evaluation,checked_at
+  async getPendingCandidates(limit = 300, { includeUnpriced = false, includeIncomplete = false } = {}) {
+    const result = await this.query(`select url,title,evidence_text as snippet,search_provider as source,evaluation->>'publishedDate' as "publishedDate",coalesce((evaluation->>'completeText')::boolean,false) as complete_text
+      from (select distinct on (url) url,title,evidence_text,search_provider,platform,accepted,rejection_reason,evaluation,checked_at
         from public.search_candidates order by url,checked_at desc) latest
-      where accepted=false and (rejection_reason='pending' or evaluation->>'code' in ('AI_PROVIDER_ERROR','LEAD_PERSIST_ERROR'))
-      order by checked_at desc limit $1`, [limit]);
+      where accepted=false and (rejection_reason='pending' or evaluation->>'code' in ('AI_PROVIDER_ERROR','AI_RESPONSE_INVALID','LEAD_PERSIST_ERROR','HUNT_CANCELLED')
+        or ($2::boolean and platform in ('telegram','hh') and rejection_reason ~* 'бюджет|500[[:space:]]*000|фриланс' and coalesce(evaluation->>'budget_policy','') not in ('include_unpriced','incomplete_v1'))
+        or ($3::boolean and platform='telegram' and evaluation->>'budget_policy' is distinct from 'incomplete_v1'))
+      order by checked_at desc limit $1`, [limit,includeUnpriced,includeIncomplete]);
     return result.rows;
   }
 
@@ -163,6 +170,53 @@ export class Database {
     const result=await this.query(`select diagnostics from public.search_runs
       where status in ('completed','failed') order by started_at desc limit 1`);
     return result.rows[0]?.diagnostics || {};
+  }
+
+  async getTelegramRotationOffset() {
+    const result = await this.query(`select coalesce(diagnostics->'telegram_rotation_next',diagnostics->'job'->'telegram_rotation_next') as next_offset
+      from public.search_runs where coalesce(diagnostics->'telegram_rotation_next',diagnostics->'job'->'telegram_rotation_next') is not null
+      order by started_at desc limit 1`);
+    const value=Number(result.rows[0]?.next_offset);
+    return Number.isSafeInteger(value) && value>=0 ? value : 0;
+  }
+
+  async tryAcquireHuntLock() {
+    const client = await (this.pool || getPool()).connect();
+    const controller = new AbortController();
+    let broken = false, released = false;
+    const lost = () => { broken = true; controller.abort(); };
+    client.on('error', lost);
+    client.on('end', lost);
+    try {
+      const result = await client.query('select pg_try_advisory_lock(139790, 1) as acquired');
+      if (!result.rows[0].acquired) { client.removeListener('error', lost); client.removeListener('end', lost); client.release(); return null; }
+      return { signal: controller.signal, release: async () => {
+        if (released) return;
+        released = true;
+        client.removeListener('error', lost); client.removeListener('end', lost);
+        try { if (!broken) await client.query('select pg_advisory_unlock(139790, 1)'); }
+        catch { broken = true; }
+        finally { client.release(broken); }
+      } };
+    } catch (error) { client.removeListener('error', lost); client.removeListener('end', lost); client.release(true); throw error; }
+  }
+  async interruptSearchRuns() {
+    await this.query(`update public.search_runs set status='failed',finished_at=now(),error='Предыдущий процесс завершился. Очередь сохранена.',
+      diagnostics=diagnostics || '{"job_state":"interrupted"}'::jsonb where status='running'`);
+  }
+  async getSearchRun(id) {
+    return (await this.query('select * from public.search_runs where id=$1', [id])).rows[0] || null;
+  }
+  async getLatestSearchRun() {
+    return (await this.query('select * from public.search_runs order by started_at desc limit 1')).rows[0] || null;
+  }
+  async updateSearchProgress(id, progress) {
+    await this.query(`update public.search_runs set diagnostics=jsonb_set(diagnostics,'{job}',$2::jsonb,true),
+      added_count=$3 where id=$1 and status='running'`, [id, jsonForPostgres(progress), progress.added || 0]);
+  }
+  async requestSearchCancellation(id) {
+    return (await this.query(`update public.search_runs set diagnostics=diagnostics || '{"cancel_requested":true}'::jsonb
+      where id=$1 and status='running' returning *`, [id])).rows[0] || null;
   }
 }
 

@@ -11,7 +11,7 @@ test('planner calls the LLM once and returns provider-compatible jobs with trust
   let calls = 0;
   const jobs = await planSearchJobs({ round: 2, now }, { llm: async (prompt, json, options) => {
     calls++;
-    assert.equal(json, true);assert.match(prompt, /2026-11-12/);assert.match(prompt, /90/);assert.match(prompt, /900000/);
+    assert.equal(json, true);assert.match(prompt, /2026-11-12/);assert.match(prompt, /90/);assert.match(prompt, /500000/);
     for (const industry of TARGET_INDUSTRIES) assert.ok(prompt.includes(industry));
     for (const service of TARGET_SERVICES) assert.ok(prompt.includes(service));
     const schema=options.responseSchema;
@@ -22,8 +22,10 @@ test('planner calls the LLM once and returns provider-compatible jobs with trust
     assert.equal(item.additionalProperties,false);
     assert.deepEqual(item.required,['platform','industry','service','query','tavilyQuery']);
     assert.deepEqual(item.properties.platform.enum,PLATFORM_REGISTRY.map(platform=>platform.id));
-    assert.deepEqual(item.properties.industry.enum,TARGET_INDUSTRIES);
-    assert.deepEqual(item.properties.service.enum,TARGET_SERVICES);
+    assert.equal(item.properties.industry.type,'string');
+    assert.equal(item.properties.service.type,'string');
+    assert.equal(item.properties.industry.enum,undefined);
+    assert.equal(item.properties.service.enum,undefined);
     return {jobs:[job({ includeDomains:['evil.example'], url:'https://invented.example/lead' })]};
   }});
   assert.equal(calls,1);assert.equal(jobs.length,1);
@@ -46,7 +48,7 @@ test('untrusted feedback becomes only bounded counters and fixed rejection label
 });
 
 test('invalid scopes, strings and URLs cannot become search jobs', async () => {
-  const bad = [job({platform:'reddit'}),job({industry:'IT'}),job({service:'SEO'}),job({query:'https://linkedin.com/posts/invented'}),
+  const bad = [job({platform:'reddit'}),job({industry:''}),job({service:'SEO'}),job({query:'https://linkedin.com/posts/invented'}),
     job({query:'a'.repeat(401)}),job({tavilyQuery:'line\nline'}),job({query:' '}),job({tavilyQuery:null})];
   const jobs=await planSearchJobs({now},{llm:async()=>({jobs:[...bad,job({platform:'telegram'})]})});
   assert.equal(jobs.length,1);assert.deepEqual(jobs[0].includeDomains,['t.me']);
@@ -59,7 +61,7 @@ test('planner deduplicates requests and caps a valid plan at twelve jobs', async
 });
 
 test('empty or malformed plans fail explicitly instead of fabricating a fallback', async () => {
-  for(const response of [null,{jobs:[]},{jobs:[job({industry:'not allowed'})]},{leads:[{company:'invented'}]}]) {
+  for(const response of [null,{jobs:[]},{jobs:[job({industry:null})]},{leads:[{company:'invented'}]}]) {
     await assert.rejects(planSearchJobs({now},{llm:async()=>response}),error=>error.code==='AI_PLANNER_INVALID_RESPONSE');
   }
 });

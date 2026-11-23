@@ -1,20 +1,11 @@
 import React from 'react';
-import { 
-  Star, 
-  Zap, 
-  UserCheck, 
-  TrendingUp, 
-  ShieldCheck,
-  CheckCircle2,
-  Clock,
-  Sparkles
-} from 'lucide-react';
+import { Star, Zap, UserCheck, CheckCircle2 } from 'lucide-react';
+import { getLeadGrade } from '../data/leadsData';
 
 export default function StatsCards({ leads = [] }) {
-  const totalLeads = leads.length;
-  const highPriority = leads.filter(l => (l.score || 0) >= 80).length || totalLeads;
-  const withPhone = leads.filter(l => l.phone).length;
-  const ordersCount = leads.filter(l => l.leadType === 'order').length;
+  const highPriority = leads.filter(l => ['A', 'A+'].includes(getLeadGrade(l.score ?? 0))).length;
+  const withPhone = leads.filter(l => l.phone || l.email || l.telegram).length;
+  const ordersCount = leads.filter(l => l.leadType === 'order' && !['closed', 'rejected'].includes(l.status)).length;
 
   return (
     <div style={{ 
@@ -86,7 +77,7 @@ export default function StatsCards({ leads = [] }) {
             Грейд A / A+
           </span>
           <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-            Чек от 1.5M ₽
+            Оценка от 75 баллов
           </span>
         </div>
       </div>
@@ -130,7 +121,7 @@ export default function StatsCards({ leads = [] }) {
 
         <div style={{ fontSize: '12px', color: '#059669', marginTop: '14px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
           <CheckCircle2 size={13} color="#059669" />
-          <span>Прямой приём КП и портфолио</span>
+          <span>Без закрытых и отклонённых заказов</span>
         </div>
       </div>
 
@@ -144,7 +135,7 @@ export default function StatsCards({ leads = [] }) {
             textTransform: 'uppercase',
             color: '#475467' 
           }}>
-            Прямые контакты ЛПР
+            Лиды с контактами
           </span>
           <div style={{
             width: '26px',
@@ -172,52 +163,10 @@ export default function StatsCards({ leads = [] }) {
         </div>
 
         <div style={{ fontSize: '12px', color: '#64748b', marginTop: '14px' }}>
-          Маркетинг-директоры и продюсеры
+          Телефон, email или Telegram из источника
         </div>
       </div>
 
-      {/* 4. Card: Total Pipeline Volume */}
-      <div className="card stat-card" style={{ background: '#ffffff', border: '1px solid #e2e8f0' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <span style={{ 
-            fontSize: '11px', 
-            fontWeight: 700, 
-            letterSpacing: '0.06em', 
-            textTransform: 'uppercase',
-            color: '#475467' 
-          }}>
-            Объем рынка в радаре
-          </span>
-          <div style={{
-            width: '26px',
-            height: '26px',
-            borderRadius: '6px',
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}>
-            <TrendingUp size={14} color="#0f172a" />
-          </div>
-        </div>
-
-        <div style={{ 
-          fontSize: '28px', 
-          fontWeight: 800, 
-          color: '#0f172a', 
-          marginTop: '12px', 
-          letterSpacing: '-0.02em',
-          lineHeight: 1,
-          fontFamily: 'var(--font-mono)'
-        }}>
-          48.5 млн ₽
-        </div>
-
-        <div style={{ fontSize: '12px', color: '#64748b', marginTop: '14px' }}>
-          По {totalLeads} активным компаниям
-        </div>
-      </div>
     </div>
   );
 }

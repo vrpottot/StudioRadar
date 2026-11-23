@@ -24,6 +24,7 @@ import { exportLeadsToCsv } from '../utils/exportCsv';
 
 export default function LeadTable({ 
   leads = [], 
+  industries = [],
   totalCount = 0,
   onSelectLead, 
   searchQuery, 
@@ -34,10 +35,10 @@ export default function LeadTable({
   setSelectedService, 
   onlyWithPhone, 
   setOnlyWithPhone,
-  leadTypeFilter = 'all',
+  leadTypeFilter = 'order',
   setLeadTypeFilter,
   ordersCount = 0,
-  signalsCount = 0,
+  reviewCount = 0,
   onStatusChange
 }) {
   const getIndustryBadgeColor = (ind) => {
@@ -71,53 +72,12 @@ export default function LeadTable({
         flexWrap: 'wrap',
         gap: '12px'
       }}>
-        <div className="segmented-control">
-          <button
-            onClick={() => setLeadTypeFilter && setLeadTypeFilter('all')}
-            className={`segmented-item ${leadTypeFilter === 'all' ? 'active' : ''}`}
-            type="button"
-          >
-            <span>Все записи</span>
-            <span style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-              ({totalCount || (ordersCount + signalsCount) || leads.length})
-            </span>
-          </button>
-
-          <button
-            onClick={() => setLeadTypeFilter && setLeadTypeFilter('order')}
-            className={`segmented-item ${leadTypeFilter === 'order' ? 'active' : ''}`}
-            style={{
-              color: leadTypeFilter === 'order' ? '#065f46' : undefined
-            }}
-            type="button"
-          >
-            <Zap size={13} color={leadTypeFilter === 'order' ? '#059669' : '#64748b'} />
-            <span>Прямые заказы и брифы</span>
-            <span style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-              ({ordersCount})
-            </span>
-          </button>
-
-          <button
-            onClick={() => setLeadTypeFilter && setLeadTypeFilter('signal')}
-            className={`segmented-item ${leadTypeFilter === 'signal' ? 'active' : ''}`}
-            style={{
-              color: leadTypeFilter === 'signal' ? '#4f46e5' : undefined
-            }}
-            type="button"
-          >
-            <Radio size={13} color={leadTypeFilter === 'signal' ? '#4f46e5' : '#64748b'} />
-            <span>Сигналы брендов</span>
-            <span style={{ fontSize: '11px', fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
-              ({signalsCount})
-            </span>
-          </button>
+        <div className="segmented-control" role="group" aria-label="Списки заказов">
+          <button onClick={() => setLeadTypeFilter?.('order')} className={`segmented-item ${leadTypeFilter === 'order' ? 'active' : ''}`} type="button">Прямые заказы ({ordersCount})</button>
+          <button onClick={() => setLeadTypeFilter?.('review')} className={`segmented-item ${leadTypeFilter === 'review' ? 'active' : ''}`} type="button">Кандидаты: нужно уточнить ({reviewCount})</button>
         </div>
-
-        <div style={{ fontSize: '12px', color: '#64748b', fontWeight: 500 }}>
-          {leadTypeFilter === 'order' 
-            ? 'Прямые брифы и заказы от коммерческих компаний и брендов' 
-            : (leadTypeFilter === 'signal' ? 'Корпоративные триггеры спроса для прямого холодного выхода на ЛПР' : 'Единый поток целевых B2B-заказов и спроса')}
+        <div style={{ fontSize: 12, color: '#64748b' }}>
+          {leadTypeFilter === 'review' ? 'Проектные запросы для ручной проверки. Бюджет, заказчик или география могут быть не подтверждены.' : 'Прямые проектные заказы компаний'}
         </div>
       </div>
 
@@ -153,7 +113,7 @@ export default function LeadTable({
             className="input-control"
             style={{ height: '36px', cursor: 'pointer', background: '#ffffff', borderRadius: '8px' }}
           >
-            {TARGET_INDUSTRIES.map(ind => (
+            {[...new Set([...TARGET_INDUSTRIES, ...industries])].map(ind => (
               <option key={ind} value={ind}>{ind}</option>
             ))}
           </select>
@@ -205,7 +165,7 @@ export default function LeadTable({
         <table className="leads-table">
           <thead>
             <tr>
-              <th style={{ minWidth: '180px' }}>Компания / Индустрия</th>
+              <th style={{ minWidth: '180px' }}>Заказчик / Индустрия</th>
               <th style={{ minWidth: '95px' }}>Скоринг</th>
               <th style={{ minWidth: '200px' }}>Контактное лицо (ЛПР)</th>
               <th style={{ minWidth: '260px' }}>Задача и услуга</th>
@@ -236,6 +196,7 @@ export default function LeadTable({
                         <Building2 size={15} color="#4f46e5" />
                         <span>{lead.company}</span>
                       </div>
+                      {lead.needsReview && <small style={{ display:'block',color:'#92400e' }}>{(lead.reviewFlags || []).map(flag=>({budget:'Бюджет не указан',company:'Компания не раскрыта',country:'География не подтверждена',direct_client:'Заказчик не проверен'}[flag])).filter(Boolean).join(' · ')}</small>}
                       <div style={{ marginTop: '4px' }}>
                         <span className={`badge ${getIndustryBadgeColor(lead.industry)}`} style={{ fontSize: '10px' }}>
                           {lead.industry}

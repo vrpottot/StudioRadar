@@ -6,8 +6,15 @@ let wss = null;
  * Инициализация WebSocket сервера
  * @param {import('http').Server} server 
  */
-export function initWs(server) {
-  wss = new WebSocketServer({ server });
+export function initWs(server, auth) {
+  wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (request, socket, head) => {
+    if (request.url !== '/ws/leads' || !auth?.originAllowed(request) || !auth.authenticated(request)) {
+      socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws, request));
+  });
 
   wss.on('connection', (ws) => {
     ws.send(JSON.stringify({ 

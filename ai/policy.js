@@ -1,4 +1,23 @@
-import { EXCLUDE_DOMAINS, PLATFORM_REGISTRY, TELEGRAM_MIN_BUDGET_RUB } from './sources.js';
+import { EXCLUDE_DOMAINS, PLATFORM_REGISTRY, TELEGRAM_MIN_BUDGET_RUB, HH_MIN_BUDGET_RUB, TARGET_COUNTRIES, TARGET_SERVICES } from './sources.js';
+
+const countryAliases = [
+  ['russia', 'russian federation', 'российская федерация', 'рф'],
+  ['belarus', 'белоруссия', 'республика беларусь'],
+  ['kazakhstan', 'republic of kazakhstan', 'республика казахстан'],
+  ['uzbekistan', 'республика узбекистан'],
+  ['kyrgyzstan', 'kyrgyz republic', 'киргизия', 'кыргызская республика'],
+  ['tajikistan', 'республика таджикистан'],
+  ['armenia', 'республика армения'],
+  ['azerbaijan', 'азербайджанская республика'],
+  ['moldova', 'republic of moldova', 'молдавия', 'республика молдова'],
+  ['turkmenistan']
+];
+export function isTargetCountry(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.normalize('NFKC').trim().toLowerCase();
+  return TARGET_COUNTRIES.some((country, index) => [country.toLowerCase(), ...countryAliases[index]].includes(normalized));
+}
+export const minimumProjectBudget = platform => platform === 'telegram' ? TELEGRAM_MIN_BUDGET_RUB : platform === 'hh' ? HH_MIN_BUDGET_RUB : 0;
 
 export function hostMatches(host, domain) {
   return host === domain || host.endsWith(`.${domain}`);
@@ -61,10 +80,45 @@ export function extractRubBudget(text = '') {
 export function isBannedLead(lead) {
   if (lead?.qualification_status === 'rejected') return true;
   if (!lead || !sourcePlatform(lead.url) || isExcludedUrl(lead.url) || (lead.apply_url && isExcludedUrl(lead.apply_url))) return true;
+  if (lead.qualification_status === 'needs_review') {
+    const text = lead.review_evidence;
+    if (sourcePlatform(lead.url) !== 'telegram' || lead.review_required !== true || lead.verified_direct !== false
+      || !TARGET_SERVICES.includes(lead.service) || typeof text !== 'string' || !lead.request_evidence
+      || !text.replace(/\s+/g,' ').includes(String(lead.request_evidence).replace(/\s+/g,' '))
+      || !/^\d{4}-\d{2}-\d{2}$/.test(lead.published_at || '') || !lead.date_evidence || !text.replace(/\s+/g,' ').includes(String(lead.date_evidence).replace(/\s+/g,' '))
+      || (lead.country != null && !isTargetCountry(lead.country)) || hasTenderIntent(text)
+      || !Array.isArray(lead.review_flags) || !lead.review_flags.length) return true;
+    const budget = extractRubBudget(text);
+    if (budget ? budget.rubMin < TELEGRAM_MIN_BUDGET_RUB : !isUnpricedBudget(text)) return true;
+    const normalized = text.toLowerCase();
+    const handle = lead.telegram?.match(/^https:\/\/t\.me\/([\w]+)$/)?.[1]?.toLowerCase();
+    const hasContact = (handle && (normalized.includes(`@${handle}`) || normalized.includes(`t.me/${handle}`)))
+      || (lead.email && normalized.includes(String(lead.email).toLowerCase()))
+      || (lead.phone && text.replace(/\D/g,'').includes(String(lead.phone).replace(/\D/g,'')));
+    return !hasContact;
+  }
+  if (!isTargetCountry(lead.country)) return true;
   if (hasTenderIntent(`${lead.title || ''} ${lead.request_text || ''}`)) return true;
-  if (sourcePlatform(lead.url) === 'telegram') {
+  const minimum = minimumProjectBudget(sourcePlatform(lead.url));
+  if (minimum) {
+    if (lead.budget_status === 'unpriced') return lead.verified_direct !== true || !lead.request_evidence
+      || typeof lead.budget_review_evidence !== 'string' || !isUnpricedBudget(lead.budget_review_evidence)
+      || Boolean(lead.budget_evidence && !isUnpricedBudget(lead.budget_evidence))
+      || (lead.budget_rub_min !== null && lead.budget_rub_min !== undefined);
     const budget = extractRubBudget(lead.budget_evidence || '');
-    return !budget || budget.rubMin < TELEGRAM_MIN_BUDGET_RUB;
+    return !budget || budget.rubMin < minimum;
   }
   return false;
+}
+
+export const isReviewLead = lead => lead?.review_required === true || lead?.qualification_status === 'needs_review' || lead?.budget_status === 'unpriced';
+
+/** Unknown means no amount stated, never a salary, a ceiling or another currency. */
+export function isUnpricedBudget(text = '') {
+  if (extractRubBudget(text)) return false;
+  if (/(?:бюджет|стоимость|гонорар|оплата|budget|fee|price)[^\n.!?]{0,50}\d/iu.test(text)) return false;
+  if (/\d[\d\s.,]*(?:тыс\.?|млн|[kк])?\s*(?:₽|руб|\bRUB\b|\bUSD\b|\bEUR\b|\bKZT\b|\bUZS\b|тенге|доллар|евро|[$€])/iu.test(text)) return false;
+  if (/(?:[$€₽]|\bUSD\b|\bEUR\b|\bRUB\b|\bKZT\b)\s*\d/iu.test(text)) return false;
+  if (/зарплат|оклад|salary|в\s+месяц|\/\s*мес|per\s+month/iu.test(text)) return false;
+  return true;
 }
